@@ -174,8 +174,22 @@ private theorem u64_lsh1_toNat (x : UInt64) :
 
 private theorem u64_lsh1_or_bit_toNat (x bit : UInt64) (hb : bit.toNat ≤ 1) :
     ((x <<< 1) ||| bit).toNat = (x.toNat * 2) % 18446744073709551616 + bit.toNat := by
-  have hble : bit ≤ 1 := UInt64.le_iff_toNat_le.mpr hb
-  have hadd : (x <<< 1) ||| bit = (x <<< 1) + bit := by bv_decide
+  have hadd : (x <<< 1) ||| bit = (x <<< 1) + bit := by
+    apply UInt64.toBitVec_inj.mp
+    rw [UInt64.toBitVec_or, UInt64.toBitVec_add]
+    symm
+    apply BitVec.add_eq_or_of_and_eq_zero
+    apply BitVec.eq_of_getLsbD_eq; intro i hi
+    simp only [UInt64.toBitVec_shiftLeft, BitVec.getLsbD_and, BitVec.getLsbD_zero]
+    cases i with
+    | zero => simp
+    | succ j =>
+      have hbit : bit.toBitVec.getLsbD (j + 1) = false := by
+        have h01 : bit.toNat = 0 ∨ bit.toNat = 1 := by omega
+        rcases h01 with h0 | h1
+        · have : bit = 0 := UInt64.toNat_inj.mp h0; subst this; simp
+        · have : bit = 1 := UInt64.toNat_inj.mp h1; subst this; simp
+      simp [hbit]
   rw [hadd, UInt64.toNat_add, u64_lsh1_toNat, Nat.mod_eq_of_lt]
   omega
 
@@ -185,7 +199,46 @@ private theorem mul_lt_2p64_of_lt_2p32 {x y : Nat} (hx : x < 2 ^ 32) (hy : y < 2
 
 private theorem u64_or_low32_high32 (x y : UInt64) :
     ((x &&& (0xFFFFFFFF : UInt64)) ||| (y <<< 32)) = (x &&& (0xFFFFFFFF : UInt64)) + (y <<< 32) := by
-  bv_decide
+  apply UInt64.toBitVec_inj.mp
+  rw [UInt64.toBitVec_or, UInt64.toBitVec_add]
+  symm
+  apply BitVec.add_eq_or_of_and_eq_zero
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  simp only [UInt64.toBitVec_and, UInt64.toBitVec_shiftLeft, BitVec.getLsbD_and, BitVec.getLsbD_zero]
+  by_cases h32 : i < 32
+  · simp [h32]
+  · have hmask : (4294967295#64).getLsbD i = false := by
+      rw [BitVec.getLsbD_ofNat]
+      have hpow : 4294967295 < 2 ^ i :=
+        Nat.lt_of_lt_of_le (by decide : 4294967295 < 2 ^ 32)
+          (Nat.pow_le_pow_right (by omega : 0 < 2) (by omega : 32 ≤ i))
+      simp [hi, Nat.testBit_lt_two_pow hpow]
+    simp [h32, hmask]
+
+private theorem u64_or_le_u32_left (a b : UInt64) (h : (a ||| b) ≤ 0xFFFFFFFF) : a ≤ 0xFFFFFFFF := by
+  have hlt : (a ||| b).toNat < 2 ^ 32 := by
+    have := UInt64.le_iff_toNat_le.mp h
+    have : (0xFFFFFFFF : UInt64).toNat = 2 ^ 32 - 1 := by decide
+    omega
+  have ha : a.toNat < 2 ^ 32 := Classical.byContradiction fun hge => by
+    have hge' : 2 ^ 32 ≤ a.toNat := Nat.le_of_not_lt hge
+    have hlog : Nat.log2 a.toNat ≥ 32 := (Nat.le_log2 (by omega)).mpr hge'
+    have htb : (a.toNat ||| b.toNat).testBit (Nat.log2 a.toNat) = true := by
+      rw [Nat.testBit_or, Nat.testBit_log2 (by omega)]; rfl
+    have htb0 : (a.toNat ||| b.toNat).testBit (Nat.log2 a.toNat) = false := by
+      apply Nat.testBit_lt_two_pow
+      have hor : (a ||| b).toNat = a.toNat ||| b.toNat := UInt64.toNat_or a b
+      rw [← hor]
+      exact Nat.lt_of_lt_of_le hlt (Nat.pow_le_pow_right (by omega : 0 < 2) hlog)
+    rw [htb] at htb0; cases htb0
+  exact UInt64.le_iff_toNat_le.mpr (by
+    have hmax : (0xFFFFFFFF : UInt64).toNat = 2 ^ 32 - 1 := by decide
+    omega)
+
+private theorem u64_or_le_u32_right (a b : UInt64) (h : (a ||| b) ≤ 0xFFFFFFFF) : b ≤ 0xFFFFFFFF := by
+  have hcomm : b ||| a = a ||| b := by
+    apply UInt64.toBitVec_inj.mp; exact BitVec.or_comm b.toBitVec a.toBitVec
+  exact u64_or_le_u32_left b a (by rwa [hcomm])
 
 private theorem mul128_split_exact (a b : UInt64) :
     let mask32 : UInt64 := 0xFFFFFFFF
@@ -473,8 +526,8 @@ theorem mulDiv64_ok_spec (a b denom q : UInt64) (s s' : SvmState)
       by_cases hsm : (a ||| b) ≤ 0xFFFFFFFF
       · rw [ite_eq_left_of_eq_true _ _ (eq_true hsm)] at h
         cases h
-        have haLe : a ≤ 0xFFFFFFFF := by bv_decide
-        have hbLe : b ≤ 0xFFFFFFFF := by bv_decide
+        have haLe : a ≤ 0xFFFFFFFF := u64_or_le_u32_left a b hsm
+        have hbLe : b ≤ 0xFFFFFFFF := u64_or_le_u32_right a b hsm
         have ha32 : a.toNat < 2 ^ 32 := by
           have := UInt64.le_iff_toNat_le.mp haLe
           have : (0xFFFFFFFF : UInt64).toNat = 2 ^ 32 - 1 := by decide
@@ -514,7 +567,8 @@ theorem mulDiv64_ok_spec (a b denom q : UInt64) (s s' : SvmState)
           have : s.stackSp.toNat < 2 ^ 64 := s.stackSp.toNat_lt
           have : (0xFFFFFFFFFFFFFFF7 : UInt64).toNat = 2 ^ 64 - 9 := by decide
           omega
-        have hsp_add : (s.stackSp - 8) + 8 = s.stackSp := by bv_decide
+        have hsp_add : (s.stackSp - 8) + 8 = s.stackSp := by
+          apply UInt64.toBitVec_inj.mp; exact BitVec.sub_add_cancel s.stackSp.toBitVec (8 : UInt64).toBitVec
         by_cases hhi0 : (hi == 0) = true
         · have hhi0' := hhi0
           dsimp only [hi, mask32] at hhi0'
@@ -641,8 +695,8 @@ theorem mulDiv64Ceil_ok_spec (a b denom q : UInt64) (s s' : SvmState)
           · rw [ite_eq_right_of_eq_false _ _ (eq_false hov)] at hc; dsimp only [SolanaM.fail] at hc; cases hc
         by_cases hsm : (a ||| b) ≤ 0xFFFFFFFF
         · rw [ite_eq_left_of_eq_true _ _ (eq_true hsm)] at h
-          have haLe : a ≤ 0xFFFFFFFF := by bv_decide
-          have hbLe : b ≤ 0xFFFFFFFF := by bv_decide
+          have haLe : a ≤ 0xFFFFFFFF := u64_or_le_u32_left a b hsm
+          have hbLe : b ≤ 0xFFFFFFFF := u64_or_le_u32_right a b hsm
           have ha32 : a.toNat < 2 ^ 32 := by
             have := UInt64.le_iff_toNat_le.mp haLe
             have : (0xFFFFFFFF : UInt64).toNat = 2 ^ 32 - 1 := by decide

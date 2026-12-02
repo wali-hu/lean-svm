@@ -312,6 +312,71 @@ def writeU64 (s : SvmState) (addr : UInt64) (v : UInt64) : SvmState :=
   let s1 := s.writeU32 addr v.toUInt32
   s1.writeU32 (addr + 4) (v >>> 32).toUInt32
 
+private theorem u64_add_cancel_beq (a k c : UInt64) : (a + k == a + c) = (k == c) := by
+  by_cases h : k = c
+  · subst h; simp
+  · have hne : a + k ≠ a + c := fun heq => h (by
+      have hnat := congrArg UInt64.toNat heq
+      rw [UInt64.toNat_add, UInt64.toNat_add] at hnat
+      have hk := k.toNat_lt; have hc := c.toNat_lt
+      have hsz : UInt64.size = 2 ^ 64 := rfl
+      exact UInt64.toNat_inj.mp (by omega))
+    rw [beq_eq_false_iff_ne.mpr hne, beq_eq_false_iff_ne.mpr h]
+
+private theorem u64_add_0 (a : UInt64) : a + 0 = a := by
+  apply UInt64.toBitVec_inj.mp; exact BitVec.add_zero a.toBitVec
+
+private theorem u64_add_assoc_const (a c1 c2 : UInt64) : a + c1 + c2 = a + (c1 + c2) := by
+  apply UInt64.toBitVec_inj.mp; exact BitVec.add_assoc a.toBitVec c1.toBitVec c2.toBitVec
+
+private theorem u64_disjoint_ne (a b k c : UInt64)
+    (h : a + 8 ≤ b ∨ b + 8 ≤ a)
+    (ha : a ≤ 0xFFFFFFFFFFFFFFF7) (hb : b ≤ 0xFFFFFFFFFFFFFFF7)
+    (hk : k < 8) (hc : c.toNat < 8) :
+    b + k ≠ a + c := by
+  intro heq
+  have ha' : a.toNat ≤ 2 ^ 64 - 9 := by
+    have := UInt64.le_iff_toNat_le.mp ha
+    have hmax : (0xFFFFFFFFFFFFFFF7 : UInt64).toNat = 2 ^ 64 - 9 := by decide
+    omega
+  have hb' : b.toNat ≤ 2 ^ 64 - 9 := by
+    have := UInt64.le_iff_toNat_le.mp hb
+    have hmax : (0xFFFFFFFFFFFFFFF7 : UInt64).toNat = 2 ^ 64 - 9 := by decide
+    omega
+  have hk' : k.toNat < 8 := UInt64.lt_iff_toNat_lt.mp hk
+  have h8 : (8 : UInt64).toNat = 8 := rfl
+  have hbk : (b + k).toNat = b.toNat + k.toNat := by
+    rw [UInt64.toNat_add, Nat.mod_eq_of_lt (by omega)]
+  have hac : (a + c).toNat = a.toNat + c.toNat := by
+    rw [UInt64.toNat_add, Nat.mod_eq_of_lt (by omega)]
+  have hNat : b.toNat + k.toNat = a.toNat + c.toNat := by
+    rw [← hbk, ← hac, heq]
+  rcases h with h1 | h2
+  · have h1' := UInt64.le_iff_toNat_le.mp h1
+    rw [UInt64.toNat_add, Nat.mod_eq_of_lt (by omega), h8] at h1'
+    omega
+  · have h2' := UInt64.le_iff_toNat_le.mp h2
+    rw [UInt64.toNat_add, Nat.mod_eq_of_lt (by omega), h8] at h2'
+    omega
+
+private theorem u64_outside_ne (a x c : UInt64)
+    (ha : a ≤ 0xFFFFFFFFFFFFFFF7) (hout : x < a ∨ a + 8 ≤ x) (hc : c.toNat < 8) :
+    x ≠ a + c := by
+  intro heq
+  have ha' : a.toNat ≤ 2 ^ 64 - 9 := by
+    have := UInt64.le_iff_toNat_le.mp ha
+    have hmax : (0xFFFFFFFFFFFFFFF7 : UInt64).toNat = 2 ^ 64 - 9 := by decide
+    omega
+  have h8 : (8 : UInt64).toNat = 8 := rfl
+  have hac : (a + c).toNat = a.toNat + c.toNat := by
+    rw [UInt64.toNat_add, Nat.mod_eq_of_lt (by omega)]
+  have hx : x.toNat = a.toNat + c.toNat := by rw [heq, hac]
+  rcases hout with h1 | h2
+  · have := UInt64.lt_iff_toNat_lt.mp h1; omega
+  · have h2' := UInt64.le_iff_toNat_le.mp h2
+    rw [UInt64.toNat_add, Nat.mod_eq_of_lt (by omega), h8] at h2'
+    omega
+
 private theorem mem_writeU64_at (s : SvmState) (a v : UInt64) (k : UInt64) :
     (s.writeU64 a v).mem (a + k) =
       if k == 7 then (v >>> 56).toUInt8
@@ -325,35 +390,98 @@ private theorem mem_writeU64_at (s : SvmState) (a v : UInt64) (k : UInt64) :
       else s.mem (a + k) := by
   unfold writeU64 writeU32 writeU16 writeU8
   simp only
-  have e7 : (a + k == a + 4 + 2 + 1) = (k == 7) := by bv_decide
-  have e6 : (a + k == a + 4 + 2) = (k == 6) := by bv_decide
-  have e5 : (a + k == a + 4 + 1) = (k == 5) := by bv_decide
-  have e4 : (a + k == a + 4) = (k == 4) := by bv_decide
-  have e3 : (a + k == a + 2 + 1) = (k == 3) := by bv_decide
-  have e2 : (a + k == a + 2) = (k == 2) := by bv_decide
-  have e1 : (a + k == a + 1) = (k == 1) := by bv_decide
-  have e0 : (a + k == a) = (k == 0) := by bv_decide
-  have b7 : (((v >>> 32).toUInt32 >>> 16).toUInt16 >>> 8).toUInt8 = (v >>> 56).toUInt8 := by bv_decide
-  have b6 : ((v >>> 32).toUInt32 >>> 16).toUInt16.toUInt8 = (v >>> 48).toUInt8 := by bv_decide
-  have b5 : ((v >>> 32).toUInt32.toUInt16 >>> 8).toUInt8 = (v >>> 40).toUInt8 := by bv_decide
-  have b4 : (v >>> 32).toUInt32.toUInt16.toUInt8 = (v >>> 32).toUInt8 := by bv_decide
-  have b3 : ((v.toUInt32 >>> 16).toUInt16 >>> 8).toUInt8 = (v >>> 24).toUInt8 := by bv_decide
-  have b2 : (v.toUInt32 >>> 16).toUInt16.toUInt8 = (v >>> 16).toUInt8 := by bv_decide
-  have b1 : (v.toUInt32.toUInt16 >>> 8).toUInt8 = (v >>> 8).toUInt8 := by bv_decide
-  have b0 : v.toUInt32.toUInt16.toUInt8 = v.toUInt8 := by bv_decide
+  have e7 : (a + k == a + 4 + 2 + 1) = (k == 7) := by
+    rw [u64_add_assoc_const, u64_add_assoc_const]; exact u64_add_cancel_beq a k 7
+  have e6 : (a + k == a + 4 + 2) = (k == 6) := by
+    rw [u64_add_assoc_const]; exact u64_add_cancel_beq a k 6
+  have e5 : (a + k == a + 4 + 1) = (k == 5) := by
+    rw [u64_add_assoc_const]; exact u64_add_cancel_beq a k 5
+  have e4 : (a + k == a + 4) = (k == 4) := u64_add_cancel_beq a k 4
+  have e3 : (a + k == a + 2 + 1) = (k == 3) := by
+    rw [u64_add_assoc_const]; exact u64_add_cancel_beq a k 3
+  have e2 : (a + k == a + 2) = (k == 2) := u64_add_cancel_beq a k 2
+  have e1 : (a + k == a + 1) = (k == 1) := u64_add_cancel_beq a k 1
+  have e0 : (a + k == a) = (k == 0) := by
+    conv => lhs; rhs; rw [← u64_add_0 a]
+    exact u64_add_cancel_beq a k 0
+  have b7 : (((v >>> 32).toUInt32 >>> 16).toUInt16 >>> 8).toUInt8 = (v >>> 56).toUInt8 := by
+    apply UInt8.toBitVec_inj.mp; apply BitVec.eq_of_getLsbD_eq; intro i hi
+    simp [hi, show 8 + i < 16 by omega, show 16 + (8 + i) < 32 by omega, show 32 + (16 + (8 + i)) = 56 + i by omega]
+  have b6 : ((v >>> 32).toUInt32 >>> 16).toUInt16.toUInt8 = (v >>> 48).toUInt8 := by
+    apply UInt8.toBitVec_inj.mp; apply BitVec.eq_of_getLsbD_eq; intro i hi
+    simp [hi, show 16 + i < 32 by omega, show 32 + (16 + i) = 48 + i by omega]
+  have b5 : ((v >>> 32).toUInt32.toUInt16 >>> 8).toUInt8 = (v >>> 40).toUInt8 := by
+    apply UInt8.toBitVec_inj.mp; apply BitVec.eq_of_getLsbD_eq; intro i hi
+    simp [hi, show 8 + i < 16 by omega, show 32 + (8 + i) = 40 + i by omega]
+  have b4 : (v >>> 32).toUInt32.toUInt16.toUInt8 = (v >>> 32).toUInt8 := by
+    apply UInt8.toBitVec_inj.mp; apply BitVec.eq_of_getLsbD_eq; intro i hi
+    simp [hi]
+  have b3 : ((v.toUInt32 >>> 16).toUInt16 >>> 8).toUInt8 = (v >>> 24).toUInt8 := by
+    apply UInt8.toBitVec_inj.mp; apply BitVec.eq_of_getLsbD_eq; intro i hi
+    simp [hi, show 8 + i < 16 by omega, show 16 + (8 + i) = 24 + i by omega, show 24 + i < 32 by omega]
+  have b2 : (v.toUInt32 >>> 16).toUInt16.toUInt8 = (v >>> 16).toUInt8 := by
+    apply UInt8.toBitVec_inj.mp; apply BitVec.eq_of_getLsbD_eq; intro i hi
+    simp [hi, show 16 + i < 32 by omega]
+  have b1 : (v.toUInt32.toUInt16 >>> 8).toUInt8 = (v >>> 8).toUInt8 := by
+    apply UInt8.toBitVec_inj.mp; apply BitVec.eq_of_getLsbD_eq; intro i hi
+    simp [hi, show 8 + i < 16 by omega]
+  have b0 : v.toUInt32.toUInt16.toUInt8 = v.toUInt8 := by
+    apply UInt8.toBitVec_inj.mp; apply BitVec.eq_of_getLsbD_eq; intro i hi
+    simp [hi]
   simp only [e7, e6, e5, e4, e3, e2, e1, e0, b7, b6, b5, b4, b3, b2, b1, b0]
 
 theorem readU64_writeU64_same (s : SvmState) (addr v : UInt64) :
     (s.writeU64 addr v).readU64 addr = v := by
   unfold readU64 readU32
-  have p41 : addr + 4 + 1 = addr + 5 := by bv_decide
-  have p42 : addr + 4 + 2 = addr + 6 := by bv_decide
-  have p43 : addr + 4 + 3 = addr + 7 := by bv_decide
-  have p0  : addr + 0 = addr := by bv_decide
-  have h0  := mem_writeU64_at s addr v 0
-  rw [p0] at h0
-  simp only [p41, p42, p43, h0, mem_writeU64_at]
-  bv_decide
+  have p41 : addr + 4 + 1 = addr + 5 := u64_add_assoc_const addr 4 1
+  have p42 : addr + 4 + 2 = addr + 6 := u64_add_assoc_const addr 4 2
+  have p43 : addr + 4 + 3 = addr + 7 := u64_add_assoc_const addr 4 3
+  have p0  : addr + 0 = addr := u64_add_0 addr
+  have h0 : (s.writeU64 addr v).mem addr = v.toUInt8 := by
+    have hm := mem_writeU64_at s addr v 0; rw [p0] at hm; simpa using hm
+  have h1 : (s.writeU64 addr v).mem (addr + 1) = (v >>> 8).toUInt8 := by
+    have hm := mem_writeU64_at s addr v 1; simpa using hm
+  have h2 : (s.writeU64 addr v).mem (addr + 2) = (v >>> 16).toUInt8 := by
+    have hm := mem_writeU64_at s addr v 2; simpa using hm
+  have h3 : (s.writeU64 addr v).mem (addr + 3) = (v >>> 24).toUInt8 := by
+    have hm := mem_writeU64_at s addr v 3; simpa using hm
+  have h4 : (s.writeU64 addr v).mem (addr + 4) = (v >>> 32).toUInt8 := by
+    have hm := mem_writeU64_at s addr v 4; simpa using hm
+  have h5 : (s.writeU64 addr v).mem (addr + 5) = (v >>> 40).toUInt8 := by
+    have hm := mem_writeU64_at s addr v 5; simpa using hm
+  have h6 : (s.writeU64 addr v).mem (addr + 6) = (v >>> 48).toUInt8 := by
+    have hm := mem_writeU64_at s addr v 6; simpa using hm
+  have h7 : (s.writeU64 addr v).mem (addr + 7) = (v >>> 56).toUInt8 := by
+    have hm := mem_writeU64_at s addr v 7; simpa using hm
+  simp only [p41, p42, p43, h0, h1, h2, h3, h4, h5, h6, h7]
+  apply UInt64.toBitVec_inj.mp; apply BitVec.eq_of_getLsbD_eq; intro i hi
+  simp only [UInt64.toBitVec_or, UInt64.toBitVec_shiftLeft, UInt32.toBitVec_toUInt64,
+    UInt32.toBitVec_or, UInt32.toBitVec_shiftLeft, UInt8.toBitVec_toUInt32,
+    UInt64.toBitVec_toUInt8, UInt64.toBitVec_shiftRight,
+    BitVec.getLsbD_or, BitVec.getLsbD_setWidth]
+  have hlt : i < 8 ∨ (8 ≤ i ∧ i < 16) ∨ (16 ≤ i ∧ i < 24) ∨ (24 ≤ i ∧ i < 32) ∨
+             (32 ≤ i ∧ i < 40) ∨ (40 ≤ i ∧ i < 48) ∨ (48 ≤ i ∧ i < 56) ∨ (56 ≤ i ∧ i < 64) := by omega
+  rcases hlt with h | h | h | h | h | h | h | h
+  · simp [hi, h, show i < 32 by omega, show i < 16 by omega, show i < 24 by omega]
+  · simp [hi, show i < 32 by omega, show ¬ (i < 8) by omega, show i - 8 < 8 by omega,
+          show i < 16 by omega, show i < 24 by omega, show 8 + (i - 8) = i by omega]
+  · simp [hi, show i < 32 by omega, show ¬ (i < 8) by omega, show ¬ (i - 8 < 8) by omega,
+          show ¬ (i < 16) by omega, show i - 16 < 8 by omega, show i < 24 by omega,
+          show 16 + (i - 16) = i by omega]
+  · simp [hi, show i < 32 by omega, show ¬ (i < 8) by omega, show ¬ (i - 8 < 8) by omega,
+          show ¬ (i < 16) by omega, show ¬ (i - 16 < 8) by omega, show ¬ (i < 24) by omega,
+          show i - 24 < 8 by omega, show 24 + (i - 24) = i by omega]
+  · simp [hi, show ¬ (i < 32) by omega, show i - 32 < 8 by omega, show i - 32 < 16 by omega,
+          show i - 32 < 24 by omega, show 32 + (i - 32) = i by omega]
+  · simp [hi, show ¬ (i < 32) by omega, show ¬ (i - 32 < 8) by omega, show i - 32 - 8 < 8 by omega,
+          show i - 32 < 16 by omega, show i - 32 < 24 by omega, show i - 32 < 32 by omega,
+          show 40 + (i - 32 - 8) = i by omega]
+  · simp [hi, show ¬ (i < 32) by omega, show ¬ (i - 32 < 8) by omega, show ¬ (i - 32 - 8 < 8) by omega,
+          show ¬ (i - 32 < 16) by omega, show i - 32 - 16 < 8 by omega, show i - 32 < 24 by omega,
+          show i - 32 < 32 by omega, show 48 + (i - 32 - 16) = i by omega]
+  · simp [hi, show ¬ (i < 32) by omega, show ¬ (i - 32 < 8) by omega, show ¬ (i - 32 - 8 < 8) by omega,
+          show ¬ (i - 32 < 16) by omega, show ¬ (i - 32 - 16 < 8) by omega, show ¬ (i - 32 < 24) by omega,
+          show i - 32 - 24 < 8 by omega, show i - 32 < 32 by omega, show 56 + (i - 32 - 24) = i by omega]
 
 theorem readU64_writeU64_disjoint (s : SvmState) (a b v : UInt64)
     (h : a + 8 ≤ b ∨ b + 8 ≤ a)
@@ -364,19 +492,32 @@ theorem readU64_writeU64_disjoint (s : SvmState) (a b v : UInt64)
     intro k hk
     unfold writeU64 writeU32 writeU16 writeU8
     simp only
-    have c7 : (b + k == a + 4 + 2 + 1) = false := by rw [beq_eq_false_iff_ne]; bv_decide
-    have c6 : (b + k == a + 4 + 2) = false := by rw [beq_eq_false_iff_ne]; bv_decide
-    have c5 : (b + k == a + 4 + 1) = false := by rw [beq_eq_false_iff_ne]; bv_decide
-    have c4 : (b + k == a + 4) = false := by rw [beq_eq_false_iff_ne]; bv_decide
-    have c3 : (b + k == a + 2 + 1) = false := by rw [beq_eq_false_iff_ne]; bv_decide
-    have c2 : (b + k == a + 2) = false := by rw [beq_eq_false_iff_ne]; bv_decide
-    have c1 : (b + k == a + 1) = false := by rw [beq_eq_false_iff_ne]; bv_decide
-    have c0 : (b + k == a) = false := by rw [beq_eq_false_iff_ne]; bv_decide
+    have c7 : (b + k == a + 4 + 2 + 1) = false := by
+      rw [u64_add_assoc_const, u64_add_assoc_const, beq_eq_false_iff_ne]
+      exact u64_disjoint_ne a b k 7 h ha hb hk (by decide)
+    have c6 : (b + k == a + 4 + 2) = false := by
+      rw [u64_add_assoc_const, beq_eq_false_iff_ne]
+      exact u64_disjoint_ne a b k 6 h ha hb hk (by decide)
+    have c5 : (b + k == a + 4 + 1) = false := by
+      rw [u64_add_assoc_const, beq_eq_false_iff_ne]
+      exact u64_disjoint_ne a b k 5 h ha hb hk (by decide)
+    have c4 : (b + k == a + 4) = false := by
+      rw [beq_eq_false_iff_ne]; exact u64_disjoint_ne a b k 4 h ha hb hk (by decide)
+    have c3 : (b + k == a + 2 + 1) = false := by
+      rw [u64_add_assoc_const, beq_eq_false_iff_ne]
+      exact u64_disjoint_ne a b k 3 h ha hb hk (by decide)
+    have c2 : (b + k == a + 2) = false := by
+      rw [beq_eq_false_iff_ne]; exact u64_disjoint_ne a b k 2 h ha hb hk (by decide)
+    have c1 : (b + k == a + 1) = false := by
+      rw [beq_eq_false_iff_ne]; exact u64_disjoint_ne a b k 1 h ha hb hk (by decide)
+    have c0 : (b + k == a) = false := by
+      rw [← u64_add_0 a, beq_eq_false_iff_ne]
+      exact u64_disjoint_ne a b k 0 h ha hb hk (by decide)
     simp [c7, c6, c5, c4, c3, c2, c1, c0]
   unfold readU64 readU32
-  have p41 : b + 4 + 1 = b + 5 := by bv_decide
-  have p42 : b + 4 + 2 = b + 6 := by bv_decide
-  have p43 : b + 4 + 3 = b + 7 := by bv_decide
+  have p41 : b + 4 + 1 = b + 5 := u64_add_assoc_const b 4 1
+  have p42 : b + 4 + 2 = b + 6 := u64_add_assoc_const b 4 2
+  have p43 : b + 4 + 3 = b + 7 := u64_add_assoc_const b 4 3
   have e0 := hmem 0 (by decide)
   have e1 := hmem 1 (by decide)
   have e2 := hmem 2 (by decide)
@@ -385,7 +526,7 @@ theorem readU64_writeU64_disjoint (s : SvmState) (a b v : UInt64)
   have e5 := hmem 5 (by decide)
   have e6 := hmem 6 (by decide)
   have e7 := hmem 7 (by decide)
-  have b0 : b + 0 = b := by bv_decide
+  have b0 : b + 0 = b := u64_add_0 b
   rw [b0] at e0
   simp only [p41, p42, p43, e0, e1, e2, e3, e4, e5, e6, e7]
 
@@ -394,14 +535,27 @@ theorem mem_writeU64_outside (s : SvmState) (a x v : UInt64)
     (s.writeU64 a v).mem x = s.mem x := by
   unfold writeU64 writeU32 writeU16 writeU8
   simp only
-  have c7 : (x == a + 4 + 2 + 1) = false := by rw [beq_eq_false_iff_ne]; bv_decide
-  have c6 : (x == a + 4 + 2) = false := by rw [beq_eq_false_iff_ne]; bv_decide
-  have c5 : (x == a + 4 + 1) = false := by rw [beq_eq_false_iff_ne]; bv_decide
-  have c4 : (x == a + 4) = false := by rw [beq_eq_false_iff_ne]; bv_decide
-  have c3 : (x == a + 2 + 1) = false := by rw [beq_eq_false_iff_ne]; bv_decide
-  have c2 : (x == a + 2) = false := by rw [beq_eq_false_iff_ne]; bv_decide
-  have c1 : (x == a + 1) = false := by rw [beq_eq_false_iff_ne]; bv_decide
-  have c0 : (x == a) = false := by rw [beq_eq_false_iff_ne]; bv_decide
+  have c7 : (x == a + 4 + 2 + 1) = false := by
+    rw [u64_add_assoc_const, u64_add_assoc_const, beq_eq_false_iff_ne]
+    exact u64_outside_ne a x 7 ha hout (by decide)
+  have c6 : (x == a + 4 + 2) = false := by
+    rw [u64_add_assoc_const, beq_eq_false_iff_ne]
+    exact u64_outside_ne a x 6 ha hout (by decide)
+  have c5 : (x == a + 4 + 1) = false := by
+    rw [u64_add_assoc_const, beq_eq_false_iff_ne]
+    exact u64_outside_ne a x 5 ha hout (by decide)
+  have c4 : (x == a + 4) = false := by
+    rw [beq_eq_false_iff_ne]; exact u64_outside_ne a x 4 ha hout (by decide)
+  have c3 : (x == a + 2 + 1) = false := by
+    rw [u64_add_assoc_const, beq_eq_false_iff_ne]
+    exact u64_outside_ne a x 3 ha hout (by decide)
+  have c2 : (x == a + 2) = false := by
+    rw [beq_eq_false_iff_ne]; exact u64_outside_ne a x 2 ha hout (by decide)
+  have c1 : (x == a + 1) = false := by
+    rw [beq_eq_false_iff_ne]; exact u64_outside_ne a x 1 ha hout (by decide)
+  have c0 : (x == a) = false := by
+    rw [← u64_add_0 a, beq_eq_false_iff_ne]
+    exact u64_outside_ne a x 0 ha hout (by decide)
   simp [c7, c6, c5, c4, c3, c2, c1, c0]
 
 end SvmState
@@ -567,7 +721,18 @@ theorem SvmState.memcmpLoop_eq_zero_iff (s : SvmState) (a b : UInt64) (n : Nat) 
       rw [hbeq]; simp only [Bool.false_eq_true, ↓reduceIte]
       have hne32 : (s.readU8 (a + off)).toUInt32 - (s.readU8 (b + off)).toUInt32 ≠ 0 := by
         intro hz
-        have hsub : ∀ x y : UInt8, x.toUInt32 - y.toUInt32 = 0 → x = y := by intro x y; bv_decide
+        have hsub : ∀ x y : UInt8, x.toUInt32 - y.toUInt32 = 0 → x = y := by
+          intro x y h
+          have h1 : x.toUInt32 = y.toUInt32 := by
+            have := congrArg (· + y.toUInt32) h
+            have hc1 : x.toUInt32 - y.toUInt32 + y.toUInt32 = x.toUInt32 := by
+              apply UInt32.toBitVec_inj.mp; exact BitVec.sub_add_cancel x.toUInt32.toBitVec y.toUInt32.toBitVec
+            have hc2 : (0 : UInt32) + y.toUInt32 = y.toUInt32 := by
+              apply UInt32.toBitVec_inj.mp; exact BitVec.zero_add y.toUInt32.toBitVec
+            simpa [hc1, hc2] using this
+          apply UInt8.toNat_inj.mp
+          have := congrArg UInt32.toNat h1
+          simpa [UInt8.toNat_toUInt32] using this
         exact heq (hsub _ _ hz)
       constructor
       · intro hz; exact absurd hz hne32
@@ -768,20 +933,43 @@ theorem sysGetClock_spec (outPtr : UInt64) (s : SvmState) :
   · intro hne hle
     have hbeq : (outPtr == 0) = false := beq_false_of_ne hne
     unfold sysGetClock; rw [hbeq]; simp only [Bool.false_eq_true, ↓reduceIte]
+    have hleNat : outPtr.toNat ≤ 2 ^ 64 - 41 := by
+      have := UInt64.le_iff_toNat_le.mp hle
+      have hmax : (0xFFFFFFFFFFFFFFD7 : UInt64).toNat = 2 ^ 64 - 41 := by decide
+      omega
+    have hOffLe : ∀ c : UInt64, c.toNat ≤ 32 → outPtr + c ≤ 0xFFFFFFFFFFFFFFF7 := fun c hc => by
+      apply UInt64.le_iff_toNat_le.mpr
+      have hmax : (0xFFFFFFFFFFFFFFF7 : UInt64).toNat = 2 ^ 64 - 9 := by decide
+      rw [UInt64.toNat_add, Nat.mod_eq_of_lt (by omega)]; omega
+    have hDisj : ∀ c1 c2 : UInt64, c1.toNat + 8 ≤ c2.toNat → c2.toNat ≤ 32 →
+        (outPtr + c1) + 8 ≤ outPtr + c2 := fun c1 c2 h12 h2 => by
+      apply UInt64.le_iff_toNat_le.mpr
+      have h8 : (8 : UInt64).toNat = 8 := rfl
+      rw [UInt64.toNat_add, UInt64.toNat_add, Nat.mod_eq_of_lt (by omega),
+          Nat.mod_eq_of_lt (by omega), UInt64.toNat_add, Nat.mod_eq_of_lt (by omega), h8]
+      omega
+    have hDisj0 : ∀ c2 : UInt64, 8 ≤ c2.toNat → c2.toNat ≤ 32 → outPtr + 8 ≤ outPtr + c2 := fun c2 h12 h2 => by
+      have := hDisj 0 c2 (by simpa using h12) h2
+      have h0 : outPtr + 0 = outPtr := by apply UInt64.toBitVec_inj.mp; exact BitVec.add_zero outPtr.toBitVec
+      simpa [h0] using this
+    have hLe0 : outPtr ≤ 0xFFFFFFFFFFFFFFF7 := by
+      have := hOffLe 0 (by decide)
+      have h0 : outPtr + 0 = outPtr := by apply UInt64.toBitVec_inj.mp; exact BitVec.add_zero outPtr.toBitVec
+      simpa [h0] using this
     refine ⟨_, rfl, ?_, ?_, ?_, ?_, ?_⟩
-    · rw [SvmState.readU64_writeU64_disjoint _ _ _ _ (Or.inr (by bv_decide)) (by bv_decide) (by bv_decide),
-          SvmState.readU64_writeU64_disjoint _ _ _ _ (Or.inr (by bv_decide)) (by bv_decide) (by bv_decide),
-          SvmState.readU64_writeU64_disjoint _ _ _ _ (Or.inr (by bv_decide)) (by bv_decide) (by bv_decide),
-          SvmState.readU64_writeU64_disjoint _ _ _ _ (Or.inr (by bv_decide)) (by bv_decide) (by bv_decide),
+    · rw [SvmState.readU64_writeU64_disjoint _ _ _ _ (Or.inr (hDisj0 32 (by decide) (by decide))) (hOffLe 32 (by decide)) hLe0,
+          SvmState.readU64_writeU64_disjoint _ _ _ _ (Or.inr (hDisj0 24 (by decide) (by decide))) (hOffLe 24 (by decide)) hLe0,
+          SvmState.readU64_writeU64_disjoint _ _ _ _ (Or.inr (hDisj0 16 (by decide) (by decide))) (hOffLe 16 (by decide)) hLe0,
+          SvmState.readU64_writeU64_disjoint _ _ _ _ (Or.inr (hDisj0 8 (by decide) (by decide))) (hOffLe 8 (by decide)) hLe0,
           SvmState.readU64_writeU64_same]
-    · rw [SvmState.readU64_writeU64_disjoint _ _ _ _ (Or.inr (by bv_decide)) (by bv_decide) (by bv_decide),
-          SvmState.readU64_writeU64_disjoint _ _ _ _ (Or.inr (by bv_decide)) (by bv_decide) (by bv_decide),
-          SvmState.readU64_writeU64_disjoint _ _ _ _ (Or.inr (by bv_decide)) (by bv_decide) (by bv_decide),
+    · rw [SvmState.readU64_writeU64_disjoint _ _ _ _ (Or.inr (hDisj 8 32 (by decide) (by decide))) (hOffLe 32 (by decide)) (hOffLe 8 (by decide)),
+          SvmState.readU64_writeU64_disjoint _ _ _ _ (Or.inr (hDisj 8 24 (by decide) (by decide))) (hOffLe 24 (by decide)) (hOffLe 8 (by decide)),
+          SvmState.readU64_writeU64_disjoint _ _ _ _ (Or.inr (hDisj 8 16 (by decide) (by decide))) (hOffLe 16 (by decide)) (hOffLe 8 (by decide)),
           SvmState.readU64_writeU64_same]
-    · rw [SvmState.readU64_writeU64_disjoint _ _ _ _ (Or.inr (by bv_decide)) (by bv_decide) (by bv_decide),
-          SvmState.readU64_writeU64_disjoint _ _ _ _ (Or.inr (by bv_decide)) (by bv_decide) (by bv_decide),
+    · rw [SvmState.readU64_writeU64_disjoint _ _ _ _ (Or.inr (hDisj 16 32 (by decide) (by decide))) (hOffLe 32 (by decide)) (hOffLe 16 (by decide)),
+          SvmState.readU64_writeU64_disjoint _ _ _ _ (Or.inr (hDisj 16 24 (by decide) (by decide))) (hOffLe 24 (by decide)) (hOffLe 16 (by decide)),
           SvmState.readU64_writeU64_same]
-    · rw [SvmState.readU64_writeU64_disjoint _ _ _ _ (Or.inr (by bv_decide)) (by bv_decide) (by bv_decide),
+    · rw [SvmState.readU64_writeU64_disjoint _ _ _ _ (Or.inr (hDisj 24 32 (by decide) (by decide))) (hOffLe 32 (by decide)) (hOffLe 24 (by decide)),
           SvmState.readU64_writeU64_same]
     · rw [SvmState.readU64_writeU64_same]
 

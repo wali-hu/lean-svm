@@ -85,7 +85,11 @@ theorem vault_transfer_conserves_lamports
       SvmState.readU64_writeU64_disjoint _ _ _ _ hdisjSym hb ha,
       SvmState.readU64_writeU64_same]
   refine ⟨trivial, ?_⟩
-  bv_decide
+  apply UInt64.toBitVec_inj.mp
+  rw [UInt64.toBitVec_add, UInt64.toBitVec_sub, UInt64.toBitVec_add, UInt64.toBitVec_add]
+  have h1 : ∀ x y z : BitVec 64, (x - z) + (y + z) = x + y := fun x y z => by
+    rw [BitVec.add_comm y z, ← BitVec.add_assoc, BitVec.sub_add_cancel]
+  exact h1 _ _ _
 
 /-- Formal theorem: Underflow safety!
     If `fromAcc` has fewer lamports than `amount`, `transferLamports` ALWAYS fails with
@@ -98,7 +102,8 @@ theorem vault_rejects_insufficient_funds
   unfold AccountView.lamports AccountView.setLamports
   unfold checkedSub64 checkedAdd64 SolanaM.require SolanaM.fail
   unfold rawLoadU64 rawStoreU64
-  have hnotge : ¬ (s.readU64 (fromAcc + ABI.accLamportsOffset) ≥ amount) := by bv_decide
+  have hnotge : ¬ (s.readU64 (fromAcc + ABI.accLamportsOffset) ≥ amount) := fun hge =>
+    Nat.not_lt_of_ge (UInt64.le_iff_toNat_le.mp hge) (UInt64.lt_iff_toNat_lt.mp hlt)
   simp only [Bind.bind, SolanaM.bind, hnotge, decide_false, Bool.false_eq_true, ↓reduceIte]
 
 end Examples.Vault

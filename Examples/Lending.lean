@@ -419,8 +419,9 @@ theorem lending_initObligation_zero_inits_dirty_mem
     readU64_of_mem_zero s3 (oData + oCol) (by omega) (fun x h1 h2 => hMidZero x (by omega) (by omega))
   have hold0 : oldCol = 0 := heq4.1.trans hCol0
   rw [hold0, heq4.2] at ha
-  have h0a : (0 : UInt64) + amount = amount := by bv_decide
-  have hge0 : ((0 : UInt64) + amount ≥ 0) := by bv_decide
+  have h0a : (0 : UInt64) + amount = amount := by
+    apply UInt64.toBitVec_inj.mp; exact BitVec.zero_add amount.toBitVec
+  have hge0 : ((0 : UInt64) + amount ≥ 0) := UInt64.le_iff_toNat_le.mpr (Nat.zero_le _)
   unfold checkedAdd64 SolanaM.require SolanaM.fail at ha
   simp only [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.pure, hge0, decide_true, ↓reduceIte] at ha
   cases ha; cases h

@@ -367,7 +367,23 @@ theorem checkSystemProg_sound (sysProg : AccountView) (s s' : SvmState)
                s.readU64 (AccountView.keyPtr sysProg + 8) |||
                s.readU64 (AccountView.keyPtr sysProg + 16) |||
                s.readU64 (AccountView.keyPtr sysProg + 24)) = 0 := by simpa using hc
-    refine ⟨rfl, ?_, ?_, ?_, ?_⟩ <;> bv_decide
+    have hor0 : ∀ x y : UInt64, (x ||| y) = 0 → x = 0 ∧ y = 0 := by
+      intro x y hxy
+      constructor
+      · apply UInt64.toBitVec_inj.mp; apply BitVec.eq_of_getLsbD_eq; intro i hi
+        have := congrArg (fun z : UInt64 => z.toBitVec.getLsbD i) hxy
+        simp only [UInt64.toBitVec_or, BitVec.getLsbD_or, UInt64.toBitVec_zero, BitVec.getLsbD_zero,
+          Bool.or_eq_false_iff] at this
+        simpa using this.1
+      · apply UInt64.toBitVec_inj.mp; apply BitVec.eq_of_getLsbD_eq; intro i hi
+        have := congrArg (fun z : UInt64 => z.toBitVec.getLsbD i) hxy
+        simp only [UInt64.toBitVec_or, BitVec.getLsbD_or, UInt64.toBitVec_zero, BitVec.getLsbD_zero,
+          Bool.or_eq_false_iff] at this
+        simpa using this.2
+    have h1 := hor0 _ _ hz
+    have h2 := hor0 _ _ h1.1
+    have h3 := hor0 _ _ h2.1
+    exact ⟨rfl, h3.1, h3.2, h2.2, h1.2⟩
   · cases h
 
 theorem checkTokenProg_sound (tokProg : AccountView) (s s' : SvmState)
@@ -443,20 +459,50 @@ theorem mem_writeU64_zero_inside (s : SvmState) (a x : UInt64)
     have h8 : (8 : UInt64).toNat = 8 := rfl
     show (x - a).toNat < (8 : UInt64).toNat
     rw [u64_sub_toNat_le x a hx1, h8]; omega
-  have hxk : x = a + k := by show x = a + (x - a); bv_decide
+  have hxk : x = a + k := by
+    show x = a + (x - a)
+    apply UInt64.toBitVec_inj.mp
+    rw [UInt64.toBitVec_add, UInt64.toBitVec_sub, BitVec.add_comm, BitVec.sub_add_cancel]
   rw [hxk]
   unfold SvmState.writeU64 SvmState.writeU32 SvmState.writeU16 SvmState.writeU8
   simp only
-  have e7 : (a + k == a + 4 + 2 + 1) = (k == 7) := by bv_decide
-  have e6 : (a + k == a + 4 + 2)     = (k == 6) := by bv_decide
-  have e5 : (a + k == a + 4 + 1)     = (k == 5) := by bv_decide
-  have e4 : (a + k == a + 4)         = (k == 4) := by bv_decide
-  have e3 : (a + k == a + 2 + 1)     = (k == 3) := by bv_decide
-  have e2 : (a + k == a + 2)         = (k == 2) := by bv_decide
-  have e1 : (a + k == a + 1)         = (k == 1) := by bv_decide
-  have e0 : (a + k == a)             = (k == 0) := by bv_decide
+  have hadd_assoc : ∀ (x c1 c2 : UInt64), x + c1 + c2 = x + (c1 + c2) := fun x c1 c2 => by
+    apply UInt64.toBitVec_inj.mp; exact BitVec.add_assoc x.toBitVec c1.toBitVec c2.toBitVec
+  have hadd0 : ∀ x : UInt64, x + 0 = x := fun x => by
+    apply UInt64.toBitVec_inj.mp; exact BitVec.add_zero x.toBitVec
+  have hcancel : ∀ c : UInt64, (a + k == a + c) = (k == c) := fun c => by
+    by_cases h : k = c
+    · subst h; simp
+    · have hne : a + k ≠ a + c := fun heq => h (by
+        have hnat := congrArg UInt64.toNat heq
+        rw [UInt64.toNat_add, UInt64.toNat_add] at hnat
+        have hk := k.toNat_lt; have hc := c.toNat_lt
+        have hsz : UInt64.size = 2 ^ 64 := rfl
+        exact UInt64.toNat_inj.mp (by omega))
+      rw [beq_eq_false_iff_ne.mpr hne, beq_eq_false_iff_ne.mpr h]
+  have e7 : (a + k == a + 4 + 2 + 1) = (k == 7) := by rw [hadd_assoc, hadd_assoc]; exact hcancel 7
+  have e6 : (a + k == a + 4 + 2)     = (k == 6) := by rw [hadd_assoc]; exact hcancel 6
+  have e5 : (a + k == a + 4 + 1)     = (k == 5) := by rw [hadd_assoc]; exact hcancel 5
+  have e4 : (a + k == a + 4)         = (k == 4) := hcancel 4
+  have e3 : (a + k == a + 2 + 1)     = (k == 3) := by rw [hadd_assoc]; exact hcancel 3
+  have e2 : (a + k == a + 2)         = (k == 2) := hcancel 2
+  have e1 : (a + k == a + 1)         = (k == 1) := hcancel 1
+  have e0 : (a + k == a)             = (k == 0) := by
+    have := hcancel 0; rwa [hadd0] at this
   simp only [e7, e6, e5, e4, e3, e2, e1, e0]
-  have hk8 : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 ∨ k = 4 ∨ k = 5 ∨ k = 6 ∨ k = 7 := by bv_decide
+  have hk8 : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 ∨ k = 4 ∨ k = 5 ∨ k = 6 ∨ k = 7 := by
+    have hkn : k.toNat < 8 := UInt64.lt_iff_toNat_lt.mp hkLt
+    have hdisj : k.toNat = 0 ∨ k.toNat = 1 ∨ k.toNat = 2 ∨ k.toNat = 3 ∨
+                 k.toNat = 4 ∨ k.toNat = 5 ∨ k.toNat = 6 ∨ k.toNat = 7 := by omega
+    rcases hdisj with h | h | h | h | h | h | h | h
+    · exact Or.inl (UInt64.toNat_inj.mp h)
+    · exact Or.inr (Or.inl (UInt64.toNat_inj.mp h))
+    · exact Or.inr (Or.inr (Or.inl (UInt64.toNat_inj.mp h)))
+    · exact Or.inr (Or.inr (Or.inr (Or.inl (UInt64.toNat_inj.mp h))))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl (UInt64.toNat_inj.mp h)))))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl (UInt64.toNat_inj.mp h))))))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl (UInt64.toNat_inj.mp h)))))))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (UInt64.toNat_inj.mp h)))))))
   rcases hk8 with hk | hk | hk | hk | hk | hk | hk | hk <;> (rw [hk]; rfl)
 
 theorem readU64_of_mem_zero (s : SvmState) (a : UInt64)
@@ -467,10 +513,10 @@ theorem readU64_of_mem_zero (s : SvmState) (a : UInt64)
     hz (a + k) (by rw [u64_add_toNat_lt a k (by omega)]; omega)
       (by rw [u64_add_toNat_lt a k (by omega)]; omega)
   unfold SvmState.readU64 SvmState.readU32
-  have p41 : a + 4 + 1 = a + 5 := by bv_decide
-  have p42 : a + 4 + 2 = a + 6 := by bv_decide
-  have p43 : a + 4 + 3 = a + 7 := by bv_decide
-  have p0  : a + 0 = a := by bv_decide
+  have p41 : a + 4 + 1 = a + 5 := by apply UInt64.toBitVec_inj.mp; exact BitVec.add_assoc a.toBitVec 4 1
+  have p42 : a + 4 + 2 = a + 6 := by apply UInt64.toBitVec_inj.mp; exact BitVec.add_assoc a.toBitVec 4 2
+  have p43 : a + 4 + 3 = a + 7 := by apply UInt64.toBitVec_inj.mp; exact BitVec.add_assoc a.toBitVec 4 3
+  have p0  : a + 0 = a := by apply UInt64.toBitVec_inj.mp; exact BitVec.add_zero a.toBitVec
   have e0 := hb 0 (by decide); rw [p0] at e0
   have e1 := hb 1 (by decide)
   have e2 := hb 2 (by decide)
