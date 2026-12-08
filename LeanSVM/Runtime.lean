@@ -925,6 +925,242 @@ theorem sysInvokeSignedC_system_allocate_and_assign :
     | _ => false) = true := by
   rfl
 
+/-! ### BLS12-381 curve syscalls (SIMD-0388): `sol_curve_group_op`, `sol_curve_pairing_map`
+
+The curve arithmetic itself is not modelled in Lean. Its meaning is two `opaque` functions of the
+input bytes (`curveGroupOpFn`, `curvePairingFn`): `opaque` declares a constant without a definition
+the kernel can unfold and adds no axiom. What *is* modelled, after Agave v4.4.2
+(`programs/bpf_loader/src/syscalls/mod.rs`, `SyscallCurveGroupOps`, `SyscallCurvePairingMap`):
+
+* which bytes are read: G1 point 96, G2 point 192, scalar 32 (MUL reads the scalar from `left`),
+  `numPairs` G1 and G2 points for the pairing;
+* return `0` and write exactly the result (96 / 192 / 576 bytes) at `outPtr`, or return `1` and
+  write nothing;
+* an unknown group op for a BLS12-381 id aborts (`Err(InvalidAttribute)` in Agave); so does a
+  pairing curve id that is not `BLS12_381_LE`/`_BE`.
+
+Not modelled: the curve25519 ids of `sol_curve_group_op` (modelled as abort, so no proof can rely on
+them succeeding), memory-access faults (lean-svm memory is total, as for every other syscall),
+alignment, and compute cost. A result of the wrong length from the opaque function is treated as
+`1` (Agave's results always have the fixed length). -/
+
+namespace Curve
+  /-- `BLS12_381_LE` (pairing). -/
+  abbrev bls12381LE   : UInt64 := 4
+  /-- `BLS12_381_BE` (pairing). -/
+  abbrev bls12381BE   : UInt64 := 0x84
+  abbrev bls12381G1LE : UInt64 := 5
+  abbrev bls12381G1BE : UInt64 := 0x85
+  abbrev bls12381G2LE : UInt64 := 6
+  abbrev bls12381G2BE : UInt64 := 0x86
+  abbrev opAdd : UInt64 := 0
+  abbrev opSub : UInt64 := 1
+  abbrev opMul : UInt64 := 2
+  abbrev g1Len : Nat := 96
+  abbrev g2Len : Nat := 192
+  abbrev scalarLen : Nat := 32
+  abbrev gtLen : Nat := 576
+  abbrev maxPairs : UInt64 := 8
+  /-- Code returned by the model where Agave aborts the instruction (the value is only a marker). -/
+  abbrev abortCode : UInt64 := Err.invalidArgument
+
+  /-- Point size of a BLS12-381 group id: G1 96, G2 192; `0` for every other id (not modelled). -/
+  def pointLen (curveId : UInt64) : Nat :=
+    if curveId == bls12381G1LE || curveId == bls12381G1BE then g1Len
+    else if curveId == bls12381G2LE || curveId == bls12381G2BE then g2Len
+    else 0
+
+  /-- Group ops defined by SIMD-0388 for BLS12-381: ADD, SUB, MUL. -/
+  def validOp (groupOp : UInt64) : Bool :=
+    groupOp == opAdd || groupOp == opSub || groupOp == opMul
+
+  /-- Bytes read from `left`: a 32-byte scalar for MUL, else a point. -/
+  def leftLen (curveId groupOp : UInt64) : Nat :=
+    if groupOp == opMul then scalarLen else pointLen curveId
+
+  /-- Pairing curve ids. -/
+  def isPairingId (curveId : UInt64) : Bool :=
+    curveId == bls12381LE || curveId == bls12381BE
+end Curve
+
+/-- The group operation on byte encodings: `curveId`, `groupOp`, left input, right input.
+    `none` = invalid input (not on the curve / not in the subgroup, as SIMD-0388 checks). -/
+opaque curveGroupOpFn : UInt64 → UInt64 → ByteArray → ByteArray → Option ByteArray
+
+/-- The pairing product `e(P₁,Q₁)·…·e(Pₙ,Qₙ)` on byte encodings: `curveId`, the G1 points, the G2
+    points. `none` = invalid input. -/
+opaque curvePairingFn : UInt64 → ByteArray → ByteArray → Option ByteArray
+
+/-- `n` bytes at `addr` as a `ByteArray`. -/
+def SvmState.readByteArray (s : SvmState) (addr : UInt64) (n : Nat) : ByteArray :=
+  ⟨(s.readBytes addr n).toArray⟩
+
+/-- `sol_curve_group_op(curveId, groupOp, leftPtr, rightPtr, outPtr)`. -/
+@[noinline] def sysCurveGroupOp (curveId groupOp leftPtr rightPtr outPtr : UInt64) (s : SvmState) :
+    SvmStep UInt64 :=
+  let n := Curve.pointLen curveId
+  if n == 0 || !Curve.validOp groupOp then
+    .err Curve.abortCode s
+  else
+    let left := s.readByteArray leftPtr (Curve.leftLen curveId groupOp)
+    let right := s.readByteArray rightPtr n
+    match curveGroupOpFn curveId groupOp left right with
+    | some out => if out.size == n then .ok 0 (s.writeBytes outPtr out.data.toList) else .ok 1 s
+    | none => .ok 1 s
+
+/-- `sol_curve_pairing_map(curveId, numPairs, g1Ptr, g2Ptr, outPtr)`. More than 8 pairs returns `1`
+    (SIMD-0388 bounds `numPairs` by 8). -/
+@[noinline] def sysCurvePairingMap (curveId numPairs g1Ptr g2Ptr outPtr : UInt64) (s : SvmState) :
+    SvmStep UInt64 :=
+  if !Curve.isPairingId curveId then
+    .err Curve.abortCode s
+  else if numPairs > Curve.maxPairs then
+    .ok 1 s
+  else
+    let g1s := s.readByteArray g1Ptr (Curve.g1Len * numPairs.toNat)
+    let g2s := s.readByteArray g2Ptr (Curve.g2Len * numPairs.toNat)
+    match curvePairingFn curveId g1s g2s with
+    | some out => if out.size == Curve.gtLen then .ok 0 (s.writeBytes outPtr out.data.toList) else .ok 1 s
+    | none => .ok 1 s
+
+/-- `writeBytes` changes only `mem`. -/
+theorem SvmState.writeBytes_only_mem (s : SvmState) (addr : UInt64) (bs : List UInt8) :
+    ∃ m, s.writeBytes addr bs = { s with mem := m } := by
+  induction bs generalizing s addr with
+  | nil => exact ⟨s.mem, rfl⟩
+  | cons b rest ih =>
+    obtain ⟨m, hm⟩ := ih (s.writeU8 addr b) (addr + 1)
+    exact ⟨m, by simp only [SvmState.writeBytes]; rw [hm]; rfl⟩
+
+theorem SvmState.writeBytes_eq_with_mem (s : SvmState) (addr : UInt64) (bs : List UInt8) :
+    { s.writeBytes addr bs with mem := s.mem } = s := by
+  obtain ⟨m, hm⟩ := s.writeBytes_only_mem addr bs
+  rw [hm]
+
+/-- **THEOREM (`sysCurveGroupOp_spec` — result and frame)**:
+    1. An unknown id or op aborts and changes nothing.
+    2. Otherwise the result is exactly the opaque function on the bytes read: `some out` of the right
+       length gives `.ok 0` with `out` written at `outPtr`; anything else gives `.ok 1 s`.
+    3. Frame: on `.ok rc s'`, only `[outPtr, outPtr + pointLen)` may change, every non-`mem` field
+       is unchanged, and `rc ≠ 0 → s' = s`. -/
+theorem sysCurveGroupOp_spec (curveId groupOp leftPtr rightPtr outPtr : UInt64) (s : SvmState) :
+    ((Curve.pointLen curveId = 0 ∨ Curve.validOp groupOp = false) →
+      sysCurveGroupOp curveId groupOp leftPtr rightPtr outPtr s = .err Curve.abortCode s) ∧
+    (Curve.pointLen curveId ≠ 0 → Curve.validOp groupOp = true →
+      sysCurveGroupOp curveId groupOp leftPtr rightPtr outPtr s =
+        match curveGroupOpFn curveId groupOp
+            (s.readByteArray leftPtr (Curve.leftLen curveId groupOp))
+            (s.readByteArray rightPtr (Curve.pointLen curveId)) with
+        | some out => if out.size == Curve.pointLen curveId
+            then .ok 0 (s.writeBytes outPtr out.data.toList) else .ok 1 s
+        | none => .ok 1 s) ∧
+    (∀ rc s', sysCurveGroupOp curveId groupOp leftPtr rightPtr outPtr s = .ok rc s' →
+      outPtr.toNat + Curve.pointLen curveId ≤ 2 ^ 64 →
+      (∀ x : UInt64, (x.toNat < outPtr.toNat ∨ outPtr.toNat + Curve.pointLen curveId ≤ x.toNat) →
+        s'.mem x = s.mem x) ∧
+      { s' with mem := s.mem } = s ∧
+      (rc ≠ 0 → s' = s)) ∧
+    (∀ c s', sysCurveGroupOp curveId groupOp leftPtr rightPtr outPtr s = .err c s' → s' = s) := by
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · intro h
+    unfold sysCurveGroupOp
+    rcases h with h | h
+    · simp [h]
+    · simp [h]
+  · intro hn hop
+    unfold sysCurveGroupOp
+    dsimp only
+    have : (Curve.pointLen curveId == 0 || !Curve.validOp groupOp) = false := by
+      simp [hn, hop]
+    rw [this]; rfl
+  · intro rc s' hrun hnw
+    unfold sysCurveGroupOp at hrun
+    dsimp only at hrun
+    split at hrun
+    · cases hrun
+    · split at hrun
+      · rename_i out _
+        split at hrun
+        · rename_i hsz
+          cases hrun
+          have hlen : out.data.toList.length = Curve.pointLen curveId := by
+            simp only [beq_iff_eq] at hsz
+            rw [Array.length_toList]; exact hsz
+          refine ⟨fun x hx => ?_, SvmState.writeBytes_eq_with_mem s outPtr _, fun h => absurd rfl h⟩
+          exact SvmState.writeBytes_mem_outside s outPtr _ x (by rw [hlen]; exact hnw)
+            (by rw [hlen]; exact hx)
+        · cases hrun; exact ⟨fun _ _ => rfl, rfl, fun _ => rfl⟩
+      · cases hrun; exact ⟨fun _ _ => rfl, rfl, fun _ => rfl⟩
+  · intro c s' hrun
+    unfold sysCurveGroupOp at hrun
+    dsimp only at hrun
+    split at hrun
+    · cases hrun; rfl
+    · split at hrun
+      · split at hrun <;> cases hrun
+      · cases hrun
+
+/-- **THEOREM (`sysCurvePairingMap_spec` — result and frame)**: as `sysCurveGroupOp_spec`, with
+    the 576-byte `Gt` result and `numPairs ≤ 8` G1 / G2 points read. -/
+theorem sysCurvePairingMap_spec (curveId numPairs g1Ptr g2Ptr outPtr : UInt64) (s : SvmState) :
+    (Curve.isPairingId curveId = false →
+      sysCurvePairingMap curveId numPairs g1Ptr g2Ptr outPtr s = .err Curve.abortCode s) ∧
+    (Curve.isPairingId curveId = true → numPairs ≤ Curve.maxPairs →
+      sysCurvePairingMap curveId numPairs g1Ptr g2Ptr outPtr s =
+        match curvePairingFn curveId
+            (s.readByteArray g1Ptr (Curve.g1Len * numPairs.toNat))
+            (s.readByteArray g2Ptr (Curve.g2Len * numPairs.toNat)) with
+        | some out => if out.size == Curve.gtLen
+            then .ok 0 (s.writeBytes outPtr out.data.toList) else .ok 1 s
+        | none => .ok 1 s) ∧
+    (∀ rc s', sysCurvePairingMap curveId numPairs g1Ptr g2Ptr outPtr s = .ok rc s' →
+      outPtr.toNat + Curve.gtLen ≤ 2 ^ 64 →
+      (∀ x : UInt64, (x.toNat < outPtr.toNat ∨ outPtr.toNat + Curve.gtLen ≤ x.toNat) →
+        s'.mem x = s.mem x) ∧
+      { s' with mem := s.mem } = s ∧
+      (rc ≠ 0 → s' = s)) ∧
+    (∀ c s', sysCurvePairingMap curveId numPairs g1Ptr g2Ptr outPtr s = .err c s' → s' = s) := by
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · intro h
+    unfold sysCurvePairingMap
+    simp [h]
+  · intro hid hle
+    unfold sysCurvePairingMap
+    have h2 : decide (numPairs > Curve.maxPairs) = false := decide_eq_false (UInt64.not_lt.mpr hle)
+    simp only [hid, Bool.not_true, Bool.false_eq_true, ↓reduceIte, gt_iff_lt]
+    have h3 : ¬ (Curve.maxPairs < numPairs) := UInt64.not_lt.mpr hle
+    simp only [h3, ↓reduceIte]
+  · intro rc s' hrun hnw
+    unfold sysCurvePairingMap at hrun
+    dsimp only at hrun
+    split at hrun
+    · cases hrun
+    · split at hrun
+      · cases hrun; exact ⟨fun _ _ => rfl, rfl, fun _ => rfl⟩
+      · split at hrun
+        · rename_i out _
+          split at hrun
+          · rename_i hsz
+            cases hrun
+            have hlen : out.data.toList.length = Curve.gtLen := by
+              simp only [beq_iff_eq] at hsz
+              rw [Array.length_toList]; exact hsz
+            refine ⟨fun x hx => ?_, SvmState.writeBytes_eq_with_mem s outPtr _, fun h => absurd rfl h⟩
+            exact SvmState.writeBytes_mem_outside s outPtr _ x (by rw [hlen]; exact hnw)
+              (by rw [hlen]; exact hx)
+          · cases hrun; exact ⟨fun _ _ => rfl, rfl, fun _ => rfl⟩
+        · cases hrun; exact ⟨fun _ _ => rfl, rfl, fun _ => rfl⟩
+  · intro c s' hrun
+    unfold sysCurvePairingMap at hrun
+    dsimp only at hrun
+    split at hrun
+    · cases hrun; rfl
+    · split at hrun
+      · cases hrun
+      · split at hrun
+        · split at hrun <;> cases hrun
+        · cases hrun
+
 /-! ### Ergonomic `SolanaM` Wrappers -/
 
 @[inline] def loadU8  (ptr : Ptr) (off : UInt64 := 0) : SolanaM UInt8  := rawLoadU8  (ptr + off)
@@ -945,5 +1181,9 @@ theorem sysInvokeSignedC_system_allocate_and_assign :
 @[inline] def memset (dst val len : UInt64) : SolanaM Unit := sysMemset dst val len
 @[inline] def sha256 (valsPtr valsLen resultPtr : UInt64) : SolanaM UInt64 := sysSha256 valsPtr valsLen resultPtr
 @[inline] def getClock (outPtr : UInt64) : SolanaM UInt64 := sysGetClock outPtr
+@[inline] def curveGroupOp (curveId groupOp leftPtr rightPtr outPtr : UInt64) : SolanaM UInt64 :=
+  sysCurveGroupOp curveId groupOp leftPtr rightPtr outPtr
+@[inline] def curvePairingMap (curveId numPairs g1Ptr g2Ptr outPtr : UInt64) : SolanaM UInt64 :=
+  sysCurvePairingMap curveId numPairs g1Ptr g2Ptr outPtr
 
 end LeanSVM

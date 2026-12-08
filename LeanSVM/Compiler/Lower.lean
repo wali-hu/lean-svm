@@ -557,6 +557,24 @@ private def tryLowerPrimitive (declName : Name) (vals : Array Val) : LowerM (Opt
     let res ← freshVReg
     emit (.syscall (some res) "sol_invoke_signed_c" #[r0, r1, r2, r3, r4])
     return some (.ctorVal 0 #[.reg res, .erased])
+  | ``LeanSVM.sysCurveGroupOp =>
+    let r0 ← valToReg (vals.getD 0 .erased)
+    let r1 ← valToReg (vals.getD 1 .erased)
+    let r2 ← valToReg (vals.getD 2 .erased)
+    let r3 ← valToReg (vals.getD 3 .erased)
+    let r4 ← valToReg (vals.getD 4 .erased)
+    let res ← freshVReg
+    emit (.syscall (some res) "sol_curve_group_op" #[r0, r1, r2, r3, r4])
+    return some (.ctorVal 0 #[.reg res, .erased])
+  | ``LeanSVM.sysCurvePairingMap =>
+    let r0 ← valToReg (vals.getD 0 .erased)
+    let r1 ← valToReg (vals.getD 1 .erased)
+    let r2 ← valToReg (vals.getD 2 .erased)
+    let r3 ← valToReg (vals.getD 3 .erased)
+    let r4 ← valToReg (vals.getD 4 .erased)
+    let res ← freshVReg
+    emit (.syscall (some res) "sol_curve_pairing_map" #[r0, r1, r2, r3, r4])
+    return some (.ctorVal 0 #[.reg res, .erased])
 
   -- === UInt64 Arithmetic & Bitwise ===
   | ``UInt64.add => some <$> lowerBinScalar .add64 none (vals.getD 0 .erased) (vals.getD 1 .erased)
@@ -747,7 +765,8 @@ private partial def codeMayFail (env : Environment) (c : Code .pure)
       match d.value with
       | .const n _ _ _ =>
         if n == ``LeanSVM.SvmStep.err || n == ``LeanSVM.SolanaM.fail ||
-           n == ``LeanSVM.SolanaM.require || n == ``LeanSVM.sysInvokeSignedC then
+           n == ``LeanSVM.SolanaM.require || n == ``LeanSVM.sysInvokeSignedC ||
+           n == ``LeanSVM.sysCurveGroupOp || n == ``LeanSVM.sysCurvePairingMap then
           true
         else if n == ``LeanSVM.SvmStep.ok || isCtor env n then
           false
@@ -841,7 +860,8 @@ private partial def containsSyscall (c : Code .pure) : Bool :=
   | .let d k =>
     let hit := match d.value with
       | .const n _ _ _ =>
-        n == ``LeanSVM.sysGetClock || n == ``LeanSVM.sysSha256 || n == ``LeanSVM.sysInvokeSignedC
+        n == ``LeanSVM.sysGetClock || n == ``LeanSVM.sysSha256 || n == ``LeanSVM.sysInvokeSignedC ||
+        n == ``LeanSVM.sysCurveGroupOp || n == ``LeanSVM.sysCurvePairingMap
       | _ => false
     hit || containsSyscall k
   | .jp d k => containsSyscall d.value || containsSyscall k
