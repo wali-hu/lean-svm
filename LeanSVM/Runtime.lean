@@ -983,13 +983,26 @@ namespace Curve
     curveId == bls12381LE || curveId == bls12381BE
 end Curve
 
+/-- Native-code stand-ins behind the two `opaque` constants below. Proofs never see them (an `opaque` constant
+    does not unfold) and sBPF builds never run them (the syscalls are lowered by name); they exist so that the
+    Lean compiler keeps every parameter of `sysCurveGroupOp` / `sysCurvePairingMap` live. With the default
+    stand-in it drops unused ones and emits `sysCurveGroupOp._redArg`, whose name the lowering does not match.
+    The value is arbitrary: `none` except on inputs no caller builds. -/
+@[noinline] def curveGroupOpNative (curveId groupOp : UInt64) (left right : ByteArray) : Option ByteArray :=
+  if curveId == groupOp && left.size == right.size + 0xFFFFFFFF then some left else none
+
+@[noinline] def curvePairingNative (curveId : UInt64) (g1s g2s : ByteArray) : Option ByteArray :=
+  if curveId == 0 && g1s.size == g2s.size + 0xFFFFFFFF then some g1s else none
+
 /-- The group operation on byte encodings: `curveId`, `groupOp`, left input, right input.
     `none` = invalid input (not on the curve / not in the subgroup, as SIMD-0388 checks). -/
-opaque curveGroupOpFn : UInt64 → UInt64 → ByteArray → ByteArray → Option ByteArray
+opaque curveGroupOpFn : UInt64 → UInt64 → ByteArray → ByteArray → Option ByteArray :=
+  curveGroupOpNative
 
 /-- The pairing product `e(P₁,Q₁)·…·e(Pₙ,Qₙ)` on byte encodings: `curveId`, the G1 points, the G2
     points. `none` = invalid input. -/
-opaque curvePairingFn : UInt64 → ByteArray → ByteArray → Option ByteArray
+opaque curvePairingFn : UInt64 → ByteArray → ByteArray → Option ByteArray :=
+  curvePairingNative
 
 /-- `n` bytes at `addr` as a `ByteArray`. -/
 def SvmState.readByteArray (s : SvmState) (addr : UInt64) (n : Nat) : ByteArray :=
