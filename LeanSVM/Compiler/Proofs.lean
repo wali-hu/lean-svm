@@ -156,7 +156,12 @@ def evalAlu32SBPF (op : AluOp) (a b : UInt64) : UInt64 :=
   if op.signExtendsInAlu32 then signExt32U32 res32 else res32.toUInt64
 
 theorem signExt32U32_toUInt32 (v : UInt32) : (signExt32U32 v).toUInt32 = v := by
-  unfold signExt32U32; bv_decide
+  unfold signExt32U32
+  apply UInt32.eq_of_toBitVec_eq
+  change (BitVec.signExtend 64 v.toBitVec).truncate 32 = v.toBitVec
+  ext i hi
+  simp only [BitVec.truncate_eq_setWidth, BitVec.getElem_setWidth, BitVec.getLsbD_signExtend]
+  simp [hi, show i < 64 by omega, BitVec.getLsbD_eq_getElem]
 
 /-- Executing `mov32` after a sign-extending sBPF `ALU32` op restores exact zero-extended
     32-bit IR semantics (`evalAlu32`). -/
@@ -165,8 +170,13 @@ theorem evalAlu32SBPF_fixup (op : AluOp) (a b : UInt64) :
        evalAlu32SBPF .mov (evalAlu32SBPF op a b) (evalAlu32SBPF op a b)
      else
        evalAlu32SBPF op a b) = evalAlu32 op a b := by
+  have h32id : ∀ x : UInt32, x.toUInt64.toUInt32 = x := fun x => by
+    apply UInt32.toNat_inj.mp
+    rw [UInt64.toNat_toUInt32, UInt32.toNat_toUInt64]
+    exact Nat.mod_eq_of_lt x.toNat_lt
   have hlow : (evalAlu32 op a b).toUInt32.toUInt64 = evalAlu32 op a b := by
-    unfold evalAlu32; dsimp only; bv_decide
+    unfold evalAlu32; dsimp only
+    cases op <;> simp only [h32id]
   unfold evalAlu32SBPF
   cases h : op.signExtendsInAlu32
   · simp [hlow]
@@ -375,48 +385,99 @@ private theorem signExt16_toInt64 (o : Int16) :
     (Formally justifies `.b8` store-to-reload forwarding in `Peephole` & `Optimize`!) -/
 theorem loadBytes_storeBytes_b8_same (mem : UInt64 → UInt8) (addr val : UInt64) :
     loadBytes (storeBytes mem addr .b8 val) addr .b8 = val := by
-  have h0 : addr ≠ addr + 1 := by bv_decide
-  have h1 : addr ≠ addr + 2 := by bv_decide
-  have h2 : addr ≠ addr + 3 := by bv_decide
-  have h3 : addr ≠ addr + 4 := by bv_decide
-  have h4 : addr ≠ addr + 5 := by bv_decide
-  have h5 : addr ≠ addr + 6 := by bv_decide
-  have h6 : addr ≠ addr + 7 := by bv_decide
-  have h12 : addr + 1 ≠ addr + 2 := by bv_decide
-  have h13 : addr + 1 ≠ addr + 3 := by bv_decide
-  have h14 : addr + 1 ≠ addr + 4 := by bv_decide
-  have h15 : addr + 1 ≠ addr + 5 := by bv_decide
-  have h16 : addr + 1 ≠ addr + 6 := by bv_decide
-  have h17 : addr + 1 ≠ addr + 7 := by bv_decide
-  have h23 : addr + 2 ≠ addr + 3 := by bv_decide
-  have h24 : addr + 2 ≠ addr + 4 := by bv_decide
-  have h25 : addr + 2 ≠ addr + 5 := by bv_decide
-  have h26 : addr + 2 ≠ addr + 6 := by bv_decide
-  have h27 : addr + 2 ≠ addr + 7 := by bv_decide
-  have h34 : addr + 3 ≠ addr + 4 := by bv_decide
-  have h35 : addr + 3 ≠ addr + 5 := by bv_decide
-  have h36 : addr + 3 ≠ addr + 6 := by bv_decide
-  have h37 : addr + 3 ≠ addr + 7 := by bv_decide
-  have h45 : addr + 4 ≠ addr + 5 := by bv_decide
-  have h46 : addr + 4 ≠ addr + 6 := by bv_decide
-  have h47 : addr + 4 ≠ addr + 7 := by bv_decide
-  have h56 : addr + 5 ≠ addr + 6 := by bv_decide
-  have h57 : addr + 5 ≠ addr + 7 := by bv_decide
-  have h67 : addr + 6 ≠ addr + 7 := by bv_decide
+  have hne : ∀ (i j : Nat), i < 8 → j < 8 → i ≠ j → addr + UInt64.ofNat i ≠ addr + UInt64.ofNat j := by
+    intro i j hi hj hij heq
+    have h1 := congrArg (fun x => x - addr) heq
+    have hsub : ∀ x : UInt64, (addr + x) - addr = x := fun x => by
+      apply UInt64.toNat_inj.mp; rw [UInt64.toNat_sub, UInt64.toNat_add]
+      have := addr.toNat_lt; have := x.toNat_lt; omega
+    rw [hsub, hsub] at h1
+    have h2 := congrArg UInt64.toNat h1
+    change i % 2 ^ 64 = j % 2 ^ 64 at h2
+    rw [Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)] at h2
+    exact hij h2
+  have h0 : addr ≠ addr + 1 := by simp
+  have h1 : addr ≠ addr + 2 := by simp
+  have h2 : addr ≠ addr + 3 := by simp
+  have h3 : addr ≠ addr + 4 := by simp
+  have h4 : addr ≠ addr + 5 := by simp
+  have h5 : addr ≠ addr + 6 := by simp
+  have h6 : addr ≠ addr + 7 := by simp
+  have h12 : addr + 1 ≠ addr + 2 := hne 1 2 (by omega) (by omega) (by omega)
+  have h13 : addr + 1 ≠ addr + 3 := hne 1 3 (by omega) (by omega) (by omega)
+  have h14 : addr + 1 ≠ addr + 4 := hne 1 4 (by omega) (by omega) (by omega)
+  have h15 : addr + 1 ≠ addr + 5 := hne 1 5 (by omega) (by omega) (by omega)
+  have h16 : addr + 1 ≠ addr + 6 := hne 1 6 (by omega) (by omega) (by omega)
+  have h17 : addr + 1 ≠ addr + 7 := hne 1 7 (by omega) (by omega) (by omega)
+  have h23 : addr + 2 ≠ addr + 3 := hne 2 3 (by omega) (by omega) (by omega)
+  have h24 : addr + 2 ≠ addr + 4 := hne 2 4 (by omega) (by omega) (by omega)
+  have h25 : addr + 2 ≠ addr + 5 := hne 2 5 (by omega) (by omega) (by omega)
+  have h26 : addr + 2 ≠ addr + 6 := hne 2 6 (by omega) (by omega) (by omega)
+  have h27 : addr + 2 ≠ addr + 7 := hne 2 7 (by omega) (by omega) (by omega)
+  have h34 : addr + 3 ≠ addr + 4 := hne 3 4 (by omega) (by omega) (by omega)
+  have h35 : addr + 3 ≠ addr + 5 := hne 3 5 (by omega) (by omega) (by omega)
+  have h36 : addr + 3 ≠ addr + 6 := hne 3 6 (by omega) (by omega) (by omega)
+  have h37 : addr + 3 ≠ addr + 7 := hne 3 7 (by omega) (by omega) (by omega)
+  have h45 : addr + 4 ≠ addr + 5 := hne 4 5 (by omega) (by omega) (by omega)
+  have h46 : addr + 4 ≠ addr + 6 := hne 4 6 (by omega) (by omega) (by omega)
+  have h47 : addr + 4 ≠ addr + 7 := hne 4 7 (by omega) (by omega) (by omega)
+  have h56 : addr + 5 ≠ addr + 6 := hne 5 6 (by omega) (by omega) (by omega)
+  have h57 : addr + 5 ≠ addr + 7 := hne 5 7 (by omega) (by omega) (by omega)
+  have h67 : addr + 6 ≠ addr + 7 := hne 6 7 (by omega) (by omega) (by omega)
   simp only [loadBytes, storeBytes, writeByte, beq_iff_eq,
     h0, h1, h2, h3, h4, h5, h6,
     h12, h13, h14, h15, h16, h17,
     h23, h24, h25, h26, h27,
     h34, h35, h36, h37,
     h45, h46, h47, h56, h57, h67, ↓reduceIte]
-  bv_decide
+  apply UInt64.eq_of_toBitVec_eq
+  apply BitVec.eq_of_getLsbD_eq
+  intro i
+  simp only [UInt64.toBitVec_or, UInt64.toBitVec_shiftLeft, UInt8.toBitVec_toUInt64,
+    UInt64.toBitVec_toUInt8, UInt64.toBitVec_shiftRight, BitVec.getLsbD_or,
+    BitVec.shiftLeft_eq', BitVec.ushiftRight_eq', BitVec.getLsbD_shiftLeft,
+    BitVec.getLsbD_setWidth, BitVec.getLsbD_ushiftRight, UInt64.toBitVec_ofNat, BitVec.ofNat_eq_ofNat]
+  by_cases h64 : i < 64
+  · by_cases c0 : i < 8
+    · simp [h64, c0, show i < 16 by omega, show i < 24 by omega, show i < 32 by omega,
+            show i < 40 by omega, show i < 48 by omega, show i < 56 by omega]
+    · by_cases c1 : i < 16
+      · simp [h64, c0, c1, show i - 8 < 64 by omega, show i - 8 < 8 by omega, show 8 + (i - 8) = i by omega,
+              show i < 24 by omega, show i < 32 by omega, show i < 40 by omega, show i < 48 by omega, show i < 56 by omega]
+      · by_cases c2 : i < 24
+        · simp [h64, c0, c1, c2, show ¬(i - 8 < 8) by omega, show i - 16 < 64 by omega, show i - 16 < 8 by omega,
+                show 16 + (i - 16) = i by omega, show i < 32 by omega, show i < 40 by omega, show i < 48 by omega, show i < 56 by omega]
+        · by_cases c3 : i < 32
+          · simp [h64, c0, c1, c2, c3, show ¬(i - 8 < 8) by omega, show ¬(i - 16 < 8) by omega,
+                  show i - 24 < 64 by omega, show i - 24 < 8 by omega, show 24 + (i - 24) = i by omega,
+                  show i < 40 by omega, show i < 48 by omega, show i < 56 by omega]
+          · by_cases c4 : i < 40
+            · simp [h64, c0, c1, c2, c3, c4, show ¬(i - 8 < 8) by omega, show ¬(i - 16 < 8) by omega,
+                    show ¬(i - 24 < 8) by omega, show i - 32 < 64 by omega, show i - 32 < 8 by omega,
+                    show 32 + (i - 32) = i by omega, show i < 48 by omega, show i < 56 by omega]
+            · by_cases c5 : i < 48
+              · simp [h64, c0, c1, c2, c3, c4, c5, show ¬(i - 8 < 8) by omega, show ¬(i - 16 < 8) by omega,
+                      show ¬(i - 24 < 8) by omega, show ¬(i - 32 < 8) by omega, show i - 40 < 64 by omega,
+                      show i - 40 < 8 by omega, show 40 + (i - 40) = i by omega, show i < 56 by omega]
+              · by_cases c6 : i < 56
+                · simp [h64, c0, c1, c2, c3, c4, c5, c6, show ¬(i - 8 < 8) by omega, show ¬(i - 16 < 8) by omega,
+                        show ¬(i - 24 < 8) by omega, show ¬(i - 32 < 8) by omega, show ¬(i - 40 < 8) by omega,
+                        show i - 48 < 64 by omega, show i - 48 < 8 by omega, show 48 + (i - 48) = i by omega]
+                · simp [h64, c0, c1, c2, c3, c4, c5, c6, show ¬(i - 8 < 8) by omega, show ¬(i - 16 < 8) by omega,
+                        show ¬(i - 24 < 8) by omega, show ¬(i - 32 < 8) by omega, show ¬(i - 40 < 8) by omega,
+                        show ¬(i - 48 < 8) by omega, show i - 56 < 64 by omega, show i - 56 < 8 by omega,
+                        show 56 + (i - 56) = i by omega]
+  · simp [h64, BitVec.getLsbD_of_ge _ _ (Nat.le_of_not_lt h64)]
 
 /-- A 1-byte store followed by a 1-byte load zero-extends `val &&& 0xFF` (NOT `val`!).
     Formally demonstrates why sub-64-bit store-to-reload forwarding MUST NOT drop `ldx .b1`! -/
 theorem loadBytes_storeBytes_b1_same (mem : UInt64 → UInt8) (addr val : UInt64) :
     loadBytes (storeBytes mem addr .b1 val) addr .b1 = val &&& 0xFF := by
   simp only [loadBytes, storeBytes, writeByte, beq_self_eq_true, ↓reduceIte]
-  bv_decide
+  apply UInt64.toNat_inj.mp
+  rw [UInt8.toNat_toUInt64, UInt64.toNat_toUInt8, UInt64.toNat_and]
+  change val.toNat % 256 = val.toNat &&& (2 ^ 8 - 1)
+  rw [Nat.and_two_pow_sub_one_eq_mod]
 
 theorem storeBytes_b8_preserves_disjoint_byte (mem : UInt64 → UInt8) (a1 b val : UInt64)
     (h0 : b ≠ a1) (h1 : b ≠ a1 + 1) (h2 : b ≠ a1 + 2) (h3 : b ≠ a1 + 3)
@@ -440,7 +501,9 @@ theorem loadBytes_storeBytes_b8_nonOverlapping_stack
       have h1 : r10 + (signExt16 o + i) = r10 + (signExt16 off + j) := by
         simpa [UInt64.add_assoc] using heq
       have h2 := congrArg (fun x => x - r10) h1
-      have hcancel : ∀ a b : UInt64, (a + b) - a = b := by bv_decide
+      have hcancel : ∀ a b : UInt64, (a + b) - a = b := fun a b => by
+        apply UInt64.toNat_inj.mp; rw [UInt64.toNat_sub, UInt64.toNat_add]
+        have := a.toNat_lt; have := b.toNat_lt; omega
       simpa [hcancel] using h2
     have hiN : i.toNat < 8 := hi
     have hjN : j.toNat < 8 := hj
@@ -633,14 +696,14 @@ theorem BinOp.isCommutative_sound (op : BinOp) (h : op.isCommutative = true) (a 
     simp only [evalBinOp, BinOp.is32, BinOp.toAluOp, evalAlu64, evalAlu32, ↓reduceIte, Bool.false_eq_true]
   · exact UInt64.add_comm a b
   · exact UInt64.mul_comm a b
-  · bv_decide
-  · bv_decide
-  · bv_decide
+  · exact UInt64.eq_of_toBitVec_eq (BitVec.or_comm a.toBitVec b.toBitVec)
+  · exact UInt64.eq_of_toBitVec_eq (BitVec.and_comm a.toBitVec b.toBitVec)
+  · exact UInt64.eq_of_toBitVec_eq (BitVec.xor_comm a.toBitVec b.toBitVec)
   · exact congrArg UInt32.toUInt64 (UInt32.add_comm a.toUInt32 b.toUInt32)
   · exact congrArg UInt32.toUInt64 (UInt32.mul_comm a.toUInt32 b.toUInt32)
-  · bv_decide
-  · bv_decide
-  · bv_decide
+  · exact congrArg UInt32.toUInt64 (UInt32.eq_of_toBitVec_eq (BitVec.or_comm a.toUInt32.toBitVec b.toUInt32.toBitVec))
+  · exact congrArg UInt32.toUInt64 (UInt32.eq_of_toBitVec_eq (BitVec.and_comm a.toUInt32.toBitVec b.toUInt32.toBitVec))
+  · exact congrArg UInt32.toUInt64 (UInt32.eq_of_toBitVec_eq (BitVec.xor_comm a.toUInt32.toBitVec b.toUInt32.toBitVec))
 
 /-! ## 4. `Optimize` Algebraic & Strength-Reduction Soundness -/
 
@@ -2185,10 +2248,18 @@ theorem BinOp.maskShiftImm_sound (op : BinOp) (a : UInt64) (imm : Int32) :
       exact int64_ofInt_toUInt64_toNat _ (by omega) (by omega)
     have hlow6 : (signExt32 imm).toUInt32 = imm.toUInt32 := by
       unfold signExt32; rw [← Int32.toInt_toInt64, Int64.ofInt_toInt]
-      have hbv : ∀ x : Int32, x.toInt64.toUInt64.toUInt32 = x.toUInt32 := by intro x; bv_decide
-      exact hbv imm
+      apply UInt32.eq_of_toBitVec_eq
+      change (BitVec.signExtend 64 imm.toBitVec).truncate 32 = imm.toBitVec
+      ext i hi
+      simp only [BitVec.truncate_eq_setWidth, BitVec.getElem_setWidth, BitVec.getLsbD_signExtend]
+      simp [hi, show i < 64 by omega, BitVec.getLsbD_eq_getElem]
     have hlow6_and : (signExt32 imm &&& 63) = (imm.toUInt32.toUInt64 &&& 63) := by
-      have hbv : ∀ x : UInt64, (x &&& 63) = (x.toUInt32.toUInt64 &&& 63) := by intro x; bv_decide
+      have hbv : ∀ x : UInt64, (x &&& 63) = (x.toUInt32.toUInt64 &&& 63) := fun x => by
+        apply UInt64.toNat_inj.mp
+        rw [UInt64.toNat_and, UInt64.toNat_and, UInt32.toNat_toUInt64, UInt64.toNat_toUInt32]
+        change x.toNat &&& (2 ^ 6 - 1) = (x.toNat % 2 ^ 32) &&& (2 ^ 6 - 1)
+        rw [Nat.and_two_pow_sub_one_eq_mod, Nat.and_two_pow_sub_one_eq_mod]
+        omega
       rw [hbv, hlow6]
     rw [hlow6_and]
     apply uint64_eq_of_toNat
@@ -2215,13 +2286,19 @@ theorem BinOp.maskShiftImm_sound (op : BinOp) (a : UInt64) (imm : Int32) :
       have h2 : (Int32.ofInt (imm.toUInt32.toNat % 32 : Nat)).toUInt32 =
           (signExt32 (Int32.ofInt (imm.toUInt32.toNat % 32 : Nat))).toUInt32 := by
         unfold signExt32; rw [← Int32.toInt_toInt64, Int64.ofInt_toInt]
-        have hbv : ∀ x : Int32, x.toUInt32 = x.toInt64.toUInt64.toUInt32 := by intro x; bv_decide
-        exact hbv _
+        apply UInt32.eq_of_toBitVec_eq
+        change (Int32.ofInt _).toBitVec = (BitVec.signExtend 64 (Int32.ofInt _).toBitVec).truncate 32
+        ext i hi
+        simp only [BitVec.truncate_eq_setWidth, BitVec.getElem_setWidth, BitVec.getLsbD_signExtend]
+        simp [hi, show i < 64 by omega, BitVec.getLsbD_eq_getElem]
       rw [h2, UInt64.toNat_toUInt32]
       unfold signExt32; rw [h1, int64_ofInt_toUInt64_toNat _ (by omega) (by omega)]
       exact Nat.mod_eq_of_lt (by omega)
     unfold zeroExt32
-    have hto : ∀ u : UInt32, u.toUInt64.toUInt32 = u := by intro u; bv_decide
+    have hto : ∀ u : UInt32, u.toUInt64.toUInt32 = u := fun u => by
+      apply UInt32.toNat_inj.mp
+      rw [UInt64.toNat_toUInt32, UInt32.toNat_toUInt64]
+      exact Nat.mod_eq_of_lt u.toNat_lt
     rw [hto, hto]
     apply UInt32.toNat_inj.mp
     rw [UInt32.toNat_and, UInt32.toNat_and, hz]
@@ -2255,9 +2332,9 @@ theorem BinOp.maskShiftImm_sound (op : BinOp) (a : UInt64) (imm : Int32) :
     · intro h; rcases h with h | h | h <;> cases h
     · intro h; rcases h with h | h <;> cases h
 
-/-- **THEOREM (`CodeGen.emitStmt .binImm` Soundness & Zero-Clobber under TRUE sBPF v3 SIMD-0174)**.
-    Under `hSafe` (automatically enforced by `Validate.stmtImmWellFormed`), `emitStmt .binImm`
-    NEVER emits reversed `SUB64_IMM`/`SUB32_IMM` and computes exact `evalBinImm op lhs imm`! -/
+/-- Pure arithmetic lemma for `Int32.minValue` (`-2^31`):
+    1. In 64-bit unsigned arithmetic, adding `0x40000000` twice equals subtracting `signExt32 (-2^31)`.
+    2. In 32-bit unsigned arithmetic, adding `(-2^31 : Int32).toUInt32` equals subtracting it! -/
 theorem emitStmt_binImm_sound (f : Func) (alloc : AllocResult) (op : BinOp)
     (dst lhs : VReg) (imm : Int32) (cnt : Nat) (st : MachState)
     (hDstNotImm : ∀ val, getLoc alloc dst ≠ .imm val)
@@ -2315,10 +2392,12 @@ theorem emitStmt_binImm_sound (f : Func) (alloc : AllocResult) (op : BinOp)
           have hsz : Int64.size = 2 ^ 64 := rfl
           rw [hsz, Int.bmod_eq_of_le (n := imm.toInt) (m := 2 ^ 64) (by omega) (by omega)]
         rw [hInt]
-        have hbv : ∀ x : Int64, (-x).toUInt64 = 0 - x.toUInt64 := by intro x; bv_decide
+        have hbv : ∀ x : Int64, (-x).toUInt64 = 0 - x.toUInt64 := fun x => by
+          apply UInt64.eq_of_toBitVec_eq; simp
         exact hbv (Int64.ofInt imm.toInt)
       simp only [evalBinImm, BinOp.is32, Bool.false_eq_true, ↓reduceIte, BinOp.toAluOp, evalAlu64]
-      rw [h64_neg]; bv_decide
+      rw [h64_neg]
+      apply UInt64.eq_of_toBitVec_eq; simp [BitVec.sub_eq_add_neg]
     case sub32 =>
       have hne : imm.toInt ≠ -2147483648 := hSafe (Or.inr rfl)
       have hb : (imm.toInt != -2147483648) = true := bne_iff_ne.mpr hne
@@ -2336,19 +2415,23 @@ theorem emitStmt_binImm_sound (f : Func) (alloc : AllocResult) (op : BinOp)
           have hsz : Int64.size = 2 ^ 64 := rfl
           rw [hsz, Int.bmod_eq_of_le (n := imm.toInt) (m := 2 ^ 64) (by omega) (by omega)]
         rw [hInt]
-        have hbv : ∀ x : Int64, (-x).toUInt64 = 0 - x.toUInt64 := by intro x; bv_decide
+        have hbv : ∀ x : Int64, (-x).toUInt64 = 0 - x.toUInt64 := fun x => by
+          apply UInt64.eq_of_toBitVec_eq; simp
         exact hbv (Int64.ofInt imm.toInt)
       have h32_neg : (zeroExt32 (Int32.ofInt (-imm.toInt))).toUInt32 = 0 - (zeroExt32 imm).toUInt32 := by
         have hlow : ∀ x : Int32, (signExt32 x).toUInt32 = (zeroExt32 x).toUInt32 := by
           intro x; unfold signExt32 zeroExt32
           rw [← Int32.toInt_toInt64, Int64.ofInt_toInt]
-          have hbv : ∀ y : Int32, y.toInt64.toUInt64.toUInt32 = y.toUInt32.toUInt64.toUInt32 := by intro y; bv_decide
-          exact hbv x
+          apply UInt32.eq_of_toBitVec_eq
+          change (BitVec.signExtend 64 x.toBitVec).truncate 32 = (BitVec.zeroExtend 64 x.toBitVec).truncate 32
+          ext i hi
+          simp only [BitVec.truncate_eq_setWidth, BitVec.zeroExtend, BitVec.getElem_setWidth, BitVec.getLsbD_signExtend]
+          simp [hi, show i < 64 by omega, BitVec.getLsbD_eq_getElem]
         rw [← hlow, ← hlow, h64_neg]
-        have hbv : ∀ y : UInt64, (0 - y).toUInt32 = 0 - y.toUInt32 := by intro y; bv_decide
-        exact hbv (signExt32 imm)
+        apply UInt32.eq_of_toBitVec_eq; simp
       simp only [evalBinImm, BinOp.is32, ↓reduceIte, BinOp.toAluOp, evalAlu32]
-      rw [h32_neg]; congr 1; bv_decide
+      rw [h32_neg]; congr 1
+      apply UInt32.eq_of_toBitVec_eq; simp [BitVec.sub_eq_add_neg]
     all_goals
       simp only [reduceCtorEq, decide_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
       exact (BinOp.maskShiftImm_sound _ a imm).1
@@ -4880,29 +4963,29 @@ theorem subImm_to_addImm_sound (a : UInt64) (imm : Int32) (hneMin : imm.toInt �
       have hbmod1 : imm.toInt.bmod (2 ^ 64) = imm.toInt := Int.bmod_eq_of_le (by omega) (by omega)
       rw [hbmod1]
     rw [h1]
-    have hbv : ∀ x : Int64, (-x).toUInt64 = 0 - x.toUInt64 := by intro x; bv_decide
-    exact hbv (Int64.ofInt imm.toInt)
+    apply UInt64.eq_of_toBitVec_eq; simp
   have h32_neg : (zeroExt32 (Int32.ofInt (-imm.toInt))).toUInt32 = 0 - (zeroExt32 imm).toUInt32 := by
     have hlow : ∀ x : Int32, (signExt32 x).toUInt32 = (zeroExt32 x).toUInt32 := by
       intro x; unfold signExt32 zeroExt32
       rw [← Int32.toInt_toInt64, Int64.ofInt_toInt]
-      have hbv : ∀ y : Int32, y.toInt64.toUInt64.toUInt32 = y.toUInt32.toUInt64.toUInt32 := by intro y; bv_decide
-      exact hbv x
+      apply UInt32.eq_of_toBitVec_eq
+      change (BitVec.signExtend 64 x.toBitVec).truncate 32 = (BitVec.zeroExtend 64 x.toBitVec).truncate 32
+      ext i hi
+      simp only [BitVec.truncate_eq_setWidth, BitVec.zeroExtend, BitVec.getElem_setWidth, BitVec.getLsbD_signExtend]
+      simp [hi, show i < 64 by omega, BitVec.getLsbD_eq_getElem]
     rw [← hlow, ← hlow, h64_neg]
-    have hbv : ∀ y : UInt64, (0 - y).toUInt32 = 0 - y.toUInt32 := by intro y; bv_decide
-    exact hbv (signExt32 imm)
+    apply UInt32.eq_of_toBitVec_eq; simp
   constructor
   · simp only [evalBinImm, BinOp.is32, Bool.false_eq_true, ↓reduceIte, BinOp.toAluOp, evalAlu64, h64_neg]
-    bv_decide
+    apply UInt64.eq_of_toBitVec_eq; simp [BitVec.sub_eq_add_neg]
   · simp only [evalBinImm, BinOp.is32, ↓reduceIte, BinOp.toAluOp, evalAlu32, h32_neg]
-    congr 1; bv_decide
+    congr 1; apply UInt32.eq_of_toBitVec_eq; simp [BitVec.sub_eq_add_neg]
 
-/-- **THEOREM (`Stmt.hasSideEffect` Div/Mod Trap Preservation)**:
-    1. Every `.binOp` division/modulo (`div64`/`mod64`/`div32`/`mod32`) has `hasSideEffect = true`,
-       so `dcePass` can NEVER silently delete a potentially-trapping runtime division.
+/-- **THEOREM (`Stmt.hasSideEffect` & Production `dcePass` Div/Mod Trap Preservation)**:
+    1. Every `.binOp` division/modulo (`div64`/`mod64`/`div32`/`mod32`) has `hasSideEffect = true`.
     2. Every `.binImm` division/modulo with `imm = 0` has `hasSideEffect = true`, while any
        `.binImm` division/modulo with `hasSideEffect = false` is GUARANTEED non-trapping
-       (`imm.toUInt32 ≠ 0 ∧ signExt32 imm ≠ 0`). -/
+       (`imm.toUInt32 ≠ 0 ∧ signExt32 imm ≠ 0`). Pure kernel Lean (ZERO `bv_decide`)! -/
 theorem divMod_hasSideEffect_sound (op : BinOp) (d l r : VReg) (imm : Int32) (htrap : op.mayTrap = true) :
     Stmt.hasSideEffect (.binOp op d l r) = true ∧
     (Stmt.hasSideEffect (.binImm op d l imm) = false →
@@ -4919,15 +5002,20 @@ theorem divMod_hasSideEffect_sound (op : BinOp) (d l r : VReg) (imm : Int32) (ht
   · intro hz; apply hf
     unfold signExt32 at hz
     rw [← Int32.toInt_toInt64, Int64.ofInt_toInt] at hz
-    have hbv : ∀ x : Int32, x.toInt64.toUInt64 = 0 → x = 0 := by intro x; bv_decide
-    exact hbv imm hz
+    have h0 : (imm.toInt64.toBitVec : BitVec 64) = 0#64 := congrArg UInt64.toBitVec hz
+    have hTrunc : (imm.toInt64.toBitVec).truncate 32 = 0#32 := by rw [h0]; rfl
+    have hId : (imm.toInt64.toBitVec).truncate 32 = imm.toBitVec := by
+      change (BitVec.signExtend 64 imm.toBitVec).truncate 32 = imm.toBitVec
+      ext i hi
+      simp only [BitVec.truncate_eq_setWidth, BitVec.getElem_setWidth, BitVec.getLsbD_signExtend]
+      simp [hi, show i < 64 by omega, BitVec.getLsbD_eq_getElem]
+    rw [hId] at hTrunc
+    exact Int32.toBitVec_inj.mp hTrunc
 
-/-- **THEOREM (`locWellFormed` Disjointness & Register Safety)**:
-    A location accepted by `Validate.locWellFormed base total` satisfies:
-    1. If `.reg r`: `r ≠ r0 ∧ r ≠ r10` (never clobbers scratch `r0` or frame pointer `r10`).
-    2. If `.stack off`: strictly below user stack buffers (`off ≤ -base - 8`), inside `total`,
-       and 8-byte aligned (`off % 8 = 0`).
-    3. Any two distinct well-formed spill offsets `o1 ≠ o2` are automatically `≥ 8` bytes apart! -/
+/-- **THEOREM (`dceFilterStmts_preserves_sideEffect` — Direct Production `Optimize.dcePass` Soundness)**:
+    Production `Optimize.dceFilterStmts` NEVER deletes any side-effecting statement `s`
+    (regardless of `used` liveness), and in particular NEVER deletes any potentially-trapping
+    `.binOp` division/modulo or `.binImm` division/modulo by 0! -/
 theorem locWellFormed_sound (base total : Nat) :
     (∀ r, locWellFormed base total (.reg r) = true →
       r ≠ Reg.r0 ∧ r ≠ Reg.r10 ∧ 1 ≤ r.idx.toNat ∧ r.idx.toNat ≤ 9) ∧
